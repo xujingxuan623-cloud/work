@@ -41,11 +41,8 @@ ROLES = {
     "reconnect":    "「网络连接超时」弹窗里的绿色「重新连接」按钮",
     "relogin":      "「账号已在其他地方登录」弹窗里的绿色「重新登录」按钮",
     "task_icon":    "自家左下角「等级提升至…」条上的书本图标（任务入口）",
-    "milktea_icon": "自家右上角「奶茶热销中」图标",
-    "milktea_claim": "奶茶店左边「领取收益」的奶茶券图标",
-    "milktea_take": "「累计收益」窗口里的「领取」按钮（黄色可领，灰色不可领）",
-    "milktea_close": "「累计收益」窗口右上角的 ✕",
-    "milktea_back": "奶茶店左上角的返回箭头",
+    "milktea_close": "奶茶店「累计收益」窗口右上角的 ✕（画面停在奶茶店时用来退回农场）",
+    "milktea_back": "奶茶店左上角的返回箭头（同上）",
     "plant_confirm": "大作物（占 2x2 地）点了种子后摆放位置用的绿色 ✓",
     "plant_cancel": "大作物摆放时的红色 ✗",
     "farm_all":     "「一键务农」按钮（自家、好友家通用）",
@@ -141,10 +138,7 @@ class FarmBot:
         self.kicked_at = None    # 发现被挤下线的时间
         self.last_task_check = None
         self.tasks_done_day = load_state().get("tasks_done_day")   # 哪天领过每日任务奖励了
-        self.milktea_claims = 0  # 统计：领取奶茶店收益次数
-        self.last_milktea = None
         run = cfg["run"]
-        self.milktea_interval = run.getfloat("milktea_interval_min", 60)
         self.relogin = run.getboolean("relogin", True)
         self.relogin_wait = run.getfloat("relogin_wait_min", 0)
         self.plant_pause_until = None
@@ -956,71 +950,6 @@ class FarmBot:
         self.click_role("panel_close", wait=0.5)
         self.ensure_home()
 
-    # ---------- 奶茶店收益 ----------
-    @staticmethod
-    def is_colorful(screen, hit, min_sat=60):
-        """按钮是彩色（可点）还是灰色（不可点）：灰按钮饱和度只有个位数，黄按钮 150 左右。"""
-        crop = screen[hit.y:hit.y + hit.h, hit.x:hit.x + hit.w]
-        return cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean() > min_sat
-
-    def leave_milktea(self):
-        """从奶茶店回到自家农场：先关「累计收益」窗口，再点左上角返回箭头。"""
-        for _ in range(4):
-            screen = self.grab()
-            if self.find(screen, "friends") and not self.find(screen, "milktea_back"):
-                break
-            hit = self.find(screen, "milktea_close") or self.find(screen, "milktea_back")
-            if not hit:
-                break
-            self.click(hit, wait=0.6)
-        self.wait_for("friends", timeout=self.load_delay + 3)
-        self.ensure_home()
-
-    def claim_milktea(self, force=False):
-        """打开「奶茶热销中」→ 领取收益 → 领取 → 关掉「恭喜获得」→ 返回农场。
-        收益最多攒 48 小时，所以默认每 60 分钟去领一次就够了。不会点「一键爆单」。"""
-        now = dt.datetime.now()
-        if not force and self.last_milktea and now - self.last_milktea < dt.timedelta(minutes=self.milktea_interval):
-            return
-        hit = self.find(self.grab(), "milktea_icon")
-        if not hit:
-            return
-        self.last_milktea = now
-        self.click(hit, wait=0.1)
-        claim = self.wait_for("milktea_claim", timeout=self.load_delay + 6)   # 奶茶店加载要 2~3 秒
-        if not claim:
-            log("  奶茶店没打开")
-            self.leave_milktea()
-            return
-        self.sleep(0.3)
-        self.click(claim, wait=0.1)
-        take = self.wait_for("milktea_take", timeout=3)
-        screen = self.grab()
-        if take and self.is_colorful(screen, take):
-            amount = self.read_milktea_amount(screen)
-            self.click(take, wait=1.2)
-            self.milktea_claims += 1
-            log(f"  领取了奶茶店收益{amount}")
-            # 「恭喜获得」：点空白处（顶部标题栏位置，在遮罩上）关闭
-            _, _, w, h = self.win.client_rect()
-            self.click(Hit("blank", 1, w // 2 - 4, int(h * 0.09) - 4, 8, 8), wait=0.8)
-        else:
-            log("  奶茶店暂时没有收益可领")
-        self.leave_milktea()
-
-    def read_milktea_amount(self, screen):
-        """OCR「合计收益」那一行的奶茶券 / 金币数量，只用来写日志，读不出也无所谓。"""
-        try:
-            import ocr
-            H = screen.shape[0]
-            nums = [ocr.to_int(t) for t, cx, cy, sc in ocr.read_words(screen[int(H * .71):int(H * .83)])]
-            nums = [n for n in nums if n]
-            if len(nums) >= 2:
-                return f"（奶茶券 {nums[0]}，金币 {nums[1]}）"
-        except Exception:
-            pass
-        return ""
-
     # ---------- 一轮 ----------
     def run_round(self):
         run = self.cfg["run"]
@@ -1036,8 +965,6 @@ class FarmBot:
         if steal or help_:
             self.maybe_visit_friends(steal, help_)
             self.ensure_home()
-        if run.getboolean("do_milktea", True):
-            self.claim_milktea()
         if run.getboolean("do_tasks", True):   # 放最后：采摘、去好友家互动这些任务这时已经做完了
             self.claim_tasks()
 

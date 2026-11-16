@@ -72,7 +72,7 @@ STATS = [
     ("friends_stolen", "偷菜", "家"),
     ("friends_helped", "帮好友", "家"),
     ("tasks_claimed", "任务奖励", "个"),
-    ("milktea_claims", "奶茶收益", "次"),
+    ("rounds", "完成", "轮"),
     ("reconnects_total", "掉线恢复", "次"),
 ]
 
@@ -242,8 +242,6 @@ class App:
         self.v_farm = tk.BooleanVar(value=run.getboolean("do_farm", True))
         self.v_help = tk.BooleanVar(value=run.getboolean("do_help", False))
         self.v_tasks = tk.BooleanVar(value=run.getboolean("do_tasks", True))
-        self.v_milktea = tk.BooleanVar(value=run.getboolean("do_milktea", True))
-        self.v_milktea_iv = tk.StringVar(value=run.get("milktea_interval_min", "60"))
         self.v_relogin = tk.BooleanVar(value=run.getboolean("relogin", True))
         self.v_relogin_wait = tk.StringVar(value=run.get("relogin_wait_min", "0"))
         self.v_patrol = tk.BooleanVar(value=run.getboolean("friend_patrol", True))
@@ -446,9 +444,7 @@ class App:
 
         g = self.section(sc, "奖励")
         self.switch_row(g, "每日任务奖励", self.v_tasks)
-        self.switch_row(g, "奶茶店收益", self.v_milktea)
-        self.number_row(g, "奶茶收益领取间隔", self.v_milktea_iv, "分钟")
-        self.footer(sc, "任务奖励每天领到一次就不再点；奶茶店收益最多攒 48 小时。")
+        self.footer(sc, "书本上有红色角标时去领，每天领到一次就不再点。")
 
         g = self.section(sc, "节奏")
         self.number_row(g, "每轮间隔", self.v_interval, "分钟")
@@ -585,7 +581,6 @@ class App:
             interval = max(1.0, float(self.v_interval.get()))
             jitter = max(0.0, float(self.v_jitter.get()))
             relogin_wait = max(0.0, float(self.v_relogin_wait.get()))
-            milktea_iv = max(10.0, float(self.v_milktea_iv.get()))
             patrol_min = max(10.0, float(self.v_patrol_min.get()))
         except ValueError:
             messagebox.showerror("设置有误", "间隔 / 等待分钟数请填数字")
@@ -603,8 +598,6 @@ class App:
             "do_farm": str(self.v_farm.get()).lower(),
             "do_help": str(self.v_help.get()).lower(),
             "do_tasks": str(self.v_tasks.get()).lower(),
-            "do_milktea": str(self.v_milktea.get()).lower(),
-            "milktea_interval_min": f"{milktea_iv:g}",
             "relogin": str(self.v_relogin.get()).lower(),
             "relogin_wait_min": f"{relogin_wait:g}",
             "friend_patrol": str(self.v_patrol.get()).lower(),
