@@ -167,7 +167,9 @@ class Matcher:
 
     def templates(self, role):
         if role not in self._cache:
-            files = sorted(TEMPLATE_DIR.glob(f"{role}.png")) + sorted(TEMPLATE_DIR.glob(f"{role}_*.png"))
+            files = sorted(TEMPLATE_DIR.glob(f"{role}.png"))
+            files += sorted(path for path in TEMPLATE_DIR.glob(f"{role}_*.png")
+                            if path.stem[len(role) + 1:].isdigit())
             self._cache[role] = [imread(f) for f in files]
         return self._cache[role]
 

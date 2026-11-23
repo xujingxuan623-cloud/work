@@ -19,7 +19,7 @@ import win32gui
 from PIL import Image
 
 import farm_bot
-from farm_bot import FarmBot, Stopped, load_config
+from farm_bot import RANCH_ANIMAL_OPTIONS, RANCH_DEFAULT_ANIMAL, FarmBot, Stopped, load_config
 from farmlib import BASE_DIR, GameWindow
 import pyautogui
 
@@ -240,6 +240,11 @@ class App:
         self.v_steal = tk.BooleanVar(value=run.getboolean("do_steal", True))
         self.v_plant = tk.BooleanVar(value=run.getboolean("do_plant", True))
         self.v_farm = tk.BooleanVar(value=run.getboolean("do_farm", True))
+        self.v_ranch_harvest = tk.BooleanVar(value=run.getboolean("do_ranch_harvest", True))
+        self.v_ranch_feed = tk.BooleanVar(value=run.getboolean("do_ranch_feed", True))
+        self.v_ranch_restock = tk.BooleanVar(value=run.getboolean("do_ranch_restock", True))
+        animal = run.get("ranch_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
+        self.v_ranch_animal = tk.StringVar(value=RANCH_ANIMAL_OPTIONS.get(animal, "请选择"))
         self.v_help = tk.BooleanVar(value=run.getboolean("do_help", False))
         self.v_tasks = tk.BooleanVar(value=run.getboolean("do_tasks", True))
         self.v_relogin = tk.BooleanVar(value=run.getboolean("relogin", True))
@@ -355,8 +360,13 @@ class App:
                                      corner_radius=6, font=font(13), fg_color="transparent",
                                      hover_color=C["fill"], text_color=C["blue"], text_color_disabled=C["muted"])
         self.btn_now.pack(side="left")
+        self.btn_ranch = ctk.CTkButton(sub, text="牧场一键收获", command=self.ranch_harvest_now,
+                                       width=100, height=26, corner_radius=6, font=font(13),
+                                       fg_color="transparent", hover_color=C["fill"],
+                                       text_color=C["blue"], text_color_disabled=C["muted"])
+        self.btn_ranch.pack(side="left", padx=(6, 0))
         ctk.CTkLabel(sub, text="·   按 F10 随时停止", font=font(12), text_color=C["muted"]).pack(
-            side="left", padx=(4, 0))
+            side="left", padx=(6, 0))
         self.style_buttons()
 
     def build_run_tab(self, tab):
@@ -434,6 +444,17 @@ class App:
         self.switch_row(g, "种菜", self.v_plant)
         self.switch_row(g, "务农", self.v_farm)
         self.footer(sc, "有空地且有种子才种，优先种数量最多的种子；务农是除草、除虫、浇水。")
+
+        g = self.section(sc, "自家牧场")
+        self.switch_row(g, "自动一键收获", self.v_ranch_harvest)
+        self.switch_row(g, "自动补充牧草", self.v_ranch_feed)
+        self.switch_row(g, "有空位时自动买幼崽", self.v_ranch_restock)
+        row = self.row(g, "购买哪种幼崽")
+        ctk.CTkOptionMenu(row, values=list(RANCH_ANIMAL_OPTIONS.values()), variable=self.v_ranch_animal,
+                          width=88, height=28, font=font(12), dropdown_font=font(12),
+                          fg_color=C["fill"], button_color=C["fill"], button_hover_color=C["fill_hover"],
+                          text_color=C["text"]).pack(side="right")
+        self.footer(sc, "挂机默认检查全部牧场项目，可在这里单独关闭。「立即跑一轮」会检查全部项目。")
 
         g = self.section(sc, "好友")
         self.switch_row(g, "偷菜", self.v_steal)
@@ -591,11 +612,20 @@ class App:
             messagebox.showerror("设置有误", "休息时段格式：起-止 小时，如 1-7")
             self.tabs.set(TAB_SET)
             return None
+        animal = next((key for key, label in RANCH_ANIMAL_OPTIONS.items() if label == self.v_ranch_animal.get()), "")
+        if self.v_ranch_restock.get() and not animal:
+            messagebox.showerror("设置有误", "请选择要购买的牧场幼崽")
+            self.tabs.set(TAB_SET)
+            return None
         values = {
             "do_harvest": str(self.v_harvest.get()).lower(),
             "do_steal": str(self.v_steal.get()).lower(),
             "do_plant": str(self.v_plant.get()).lower(),
             "do_farm": str(self.v_farm.get()).lower(),
+            "do_ranch_harvest": str(self.v_ranch_harvest.get()).lower(),
+            "do_ranch_feed": str(self.v_ranch_feed.get()).lower(),
+            "do_ranch_restock": str(self.v_ranch_restock.get()).lower(),
+            "ranch_animal": animal,
             "do_help": str(self.v_help.get()).lower(),
             "do_tasks": str(self.v_tasks.get()).lower(),
             "relogin": str(self.v_relogin.get()).lower(),
@@ -609,26 +639,33 @@ class App:
         save_config_values("run", values)
         return values
 
-    def launch(self, once):
+    def launch(self, once, action="loop"):
         if self.running():
             return
-        if self.collect_settings() is None:
+        if action == "loop" and self.collect_settings() is None:
             return
         self.stop_event.clear()
         self.wake_event.clear()
         cfg = load_config(CONFIG_PATH)
         self.bot = FarmBot(cfg, self.stop_event)
         self.started_at = dt.datetime.now()
-        self.worker = threading.Thread(target=self.work, args=(once,), daemon=True)
+        self.worker = threading.Thread(target=self.work, args=(once, action), daemon=True)
         self.worker.start()
         self.tabs.set(TAB_RUN)
         self.set_running(True, once)
 
-    def work(self, once):
+    def work(self, once, action="loop"):
         try:
-            self.log("开始挂机" if not once else "开始单轮运行")
-            self.bot.loop(once=once, wake_event=self.wake_event)
-            self.log("单轮运行完成")
+            if action == "ranch_harvest":
+                self.log("开始牧场一键收获")
+                if self.bot.run_ranch_harvest():
+                    self.log("牧场一键收获完成")
+                else:
+                    self.log("牧场一键收获未确认完成")
+            else:
+                self.log("开始挂机" if not once else "开始单轮运行，包含自家牧场")
+                self.bot.loop(once=once, wake_event=self.wake_event)
+                self.log("单轮运行完成")
         except Stopped:
             self.log("已停止")
         except pyautogui.FailSafeException:
@@ -644,9 +681,16 @@ class App:
     def run_now(self):
         if self.running():
             self.wake_event.set()   # 挂机中：跳过等待，马上开始下一轮
-            self.log("已请求立即开始下一轮")
+            self.log("已请求立即开始下一轮，包含自家牧场")
         else:
             self.launch(once=True)
+
+    def ranch_harvest_now(self):
+        """只运行牧场收获流程，不执行农场、购买或补草任务。"""
+        if self.running():
+            self.log("当前已有任务运行，请先停止后再执行牧场一键收获")
+            return
+        self.launch(once=True, action="ranch_harvest")
 
     def stop(self):
         if self.running():
@@ -671,6 +715,7 @@ class App:
             self.btn_main.configure(text="停止挂机" if self.mode == "running" else "停止",
                                     fg_color=C["red_tint"], hover_color=C["red_tint_hover"], text_color=C["red"])
         self.btn_now.configure(state="disabled" if self.mode == "once" else "normal")
+        self.btn_ranch.configure(state="disabled" if self.mode != "stopped" else "normal")
 
     def set_running(self, on, once=False):
         if on:

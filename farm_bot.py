@@ -1,4 +1,4 @@
-"""QQ 经典农场（电脑版 QQ 小程序）自动收菜 / 偷菜。
+"""QQ 经典农场（电脑版 QQ 小程序）自动收菜、偷菜与管理自家牧场。
 
 用法：
     python farm_bot.py                 正常循环运行
@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 import cv2
 import numpy as np
@@ -47,6 +48,24 @@ ROLES = {
     "plant_cancel": "大作物摆放时的红色 ✗",
     "farm_all":     "「一键务农」按钮（自家、好友家通用）",
     "friend_help":  "好友家底部好友栏里，头像右上角「小农夫」= 需要帮忙",
+    "ranch_enter":  "自家农场右上角「进入牧场」入口",
+    "ranch_exit":   "牧场右上角「返回农场」按钮",
+    "ranch_produce": "自家牧场围栏下方的「一键生产」按钮",
+    "ranch_harvest": "自家牧场围栏下方的「一键收获」按钮",
+    "ranch_feed":   "牧草机上方的绿色牧草气泡",
+    "ranch_grass_menu": "「添加牧草」弹窗的标题",
+    "ranch_grass_add": "「添加牧草」弹窗里的「添加」按钮",
+    "ranch_grass_close": "「添加牧草」弹窗右上角关闭按钮",
+    "ranch_shop": "自家牧场底栏的「商店」按钮",
+    "ranch_cubs": "牧场商店的「幼崽」标签",
+    "ranch_shop_close": "牧场商店右上角关闭按钮",
+    "ranch_order": "幼崽购买弹窗的「购买」标题",
+    "ranch_order_close": "幼崽购买弹窗右上角关闭按钮",
+    "ranch_order_confirm": "幼崽购买弹窗的绿色「确定」按钮",
+    "ranch_order_coin": "幼崽购买总价前的黄色牧场金币图标",
+    "ranch_autoplace": "购买面板上「自动放入窝/棚」的文字",
+    "ranch_autoplace_checked": "「自动放入窝/棚」左侧已勾选的复选框",
+    "ranch_card_open": "商城中已解锁幼崽卡片的左上角边框",
     "close":        "各种弹窗的关闭 / 确定按钮（可截多张：close.png、close_2.png ...）",
 }
 
@@ -62,6 +81,42 @@ NAME_REGION = (0.04, 0.12, 0.35, 0.18)
 TASK_BADGE_REL = (32, -10, 48, 6)
 # 自家右下角「好友求助」气泡右侧小图标的位置（窗口宽高比例）：墨镜小手 = 有好友可偷，小农夫 = 有好友要帮忙
 FRIEND_HINT_REGION = (0.80, 0.80, 1.0, 0.88)
+# 牧场切换按钮固定在右上角；牧草气泡会随场景移动。
+RANCH_MATCH = {
+    "ranch_enter": (0.88, (0.66, 0.17, 0.85, 0.27)),
+    "ranch_exit": (0.87, (0.66, 0.17, 0.85, 0.27)),
+    "ranch_feed": (0.90, (0.05, 0.17, 0.95, 0.68)),
+    "ranch_grass_menu": (0.93, (0.36, 0.22, 0.65, 0.30)),
+    "ranch_grass_add": (0.93, (0.32, 0.68, 0.70, 0.77)),
+    "ranch_grass_close": (0.93, (0.80, 0.20, 0.97, 0.30)),
+    "ranch_produce": (0.90, (0.33, 0.59, 0.67, 0.82)),
+    "ranch_harvest": (0.90, (0.33, 0.59, 0.67, 0.82)),
+}
+RANCH_GRASS_REMAINING = (0.34, 0.365, 0.89, 0.400)
+RANCH_GRASS_SELECTED = (0.42, 0.532, 0.62, 0.569)
+RANCH_ANIMALS = {"chicken": "鸡", "duck": "鸭", "goose": "鹅", "rabbit": "兔子"}
+RANCH_DEFAULT_ANIMAL = "highest"
+RANCH_ANIMAL_OPTIONS = {RANCH_DEFAULT_ANIMAL: "单价最高", **RANCH_ANIMALS}
+RANCH_SHOP_LIST = (0.05, 0.268, 0.95, 0.974)
+RANCH_ORDER_INFO = (140 / 452, 284 / 843, 288 / 452, 333 / 843)
+RANCH_ORDER_TOTAL = (0.28, 0.600, 0.75, 0.642)
+RANCH_MATCH.update({
+    "ranch_shop": (0.88, (0.17, 0.92, 0.33, 0.97)),
+    "ranch_cubs": (0.90, (0.17, 0.20, 0.38, 0.255)),
+    "ranch_shop_close": (0.92, (0.88, 0.08, 1, 0.15)),
+    "ranch_order": (0.94, (0.40, 0.266, 0.60, 0.314)),
+    "ranch_order_close": (0.94, (0.81, 0.24, 0.95, 0.315)),
+    "ranch_order_confirm": (0.94, (0.31, 0.636, 0.69, 0.709)),
+    "ranch_order_coin": (0.93, (0.45, 0.605, 0.69, 0.638)),
+    "ranch_autoplace": (0.93, (0.40, 0.705, 0.67, 0.745)),
+    "ranch_autoplace_checked": (0.94, (0.33, 0.705, 0.42, 0.745)),
+    "ranch_card_open": (0.90, RANCH_SHOP_LIST),
+})
+for index, (animal, name) in enumerate(RANCH_ANIMALS.items()):
+    role = f"ranch_card_{animal}"
+    x = (26 + index * 101) / 452
+    ROLES[role] = f"牧场商店里已解锁的{name}幼崽卡片"
+    RANCH_MATCH[role] = (0.93, (x, 0.27, x + 0.217, 0.39))
 
 
 _log_sink = print
@@ -137,6 +192,8 @@ class FarmBot:
         self.tasks_claimed = 0   # 统计：领取任务奖励次数
         self.kicked_at = None    # 发现被挤下线的时间
         self.last_task_check = None
+        self.ranch_pending = False  # 已尝试进入牧场，尚未确认回到自家农场
+        self.ranch_order_pending = False  # 尚未核实上一次购买是否已经放养
         self.tasks_done_day = load_state().get("tasks_done_day")   # 哪天领过每日任务奖励了
         run = cfg["run"]
         self.relogin = run.getboolean("relogin", True)
@@ -162,6 +219,9 @@ class FarmBot:
         regions = {}
         if cfg.has_section("regions"):
             regions = {k: tuple(float(x) for x in v.split(",")) for k, v in cfg["regions"].items()}
+        for role, (threshold, region) in RANCH_MATCH.items():
+            thresholds.setdefault(role, threshold)
+            regions.setdefault(role, region)
         self.matcher = Matcher(m.getfloat("default_threshold", 0.8), scales, thresholds, regions)
 
         self.win = GameWindow(cfg["window"].get("title", "QQ经典农场"),
@@ -200,9 +260,9 @@ class FarmBot:
         hits = self.find_all(screen, role)
         return hits[0] if hits else None
 
-    def click(self, hit, wait=None):
+    def click(self, hit, wait=None, *, jitter=0.25):
         self.check_stop()
-        human_click(self.win, hit)
+        human_click(self.win, hit, jitter=jitter)
         self.sleep(self.action_delay if wait is None else wait)
 
     def click_role(self, role, wait=None):
@@ -488,9 +548,38 @@ class FarmBot:
     # 画面上有这些字时，不点「确定/确认」（避免误买东西）
     DANGER_WORDS = ["支付", "购买", "充值", "付款", "花费", "消耗", "钻石", "点券"]
 
+    # 升级、解锁新内容、恭喜获得之类的弹窗，底下写着「点击空白处关闭」，没有按钮，点一下就关
+    TAP_CLOSE_WORDS = ("空白处", "任意处", "任意位置", "点击屏幕", "点击继续")
+
+    def tap_to_close(self, screen, words=None):
+        """画面上有「点击空白处关闭」这类提示就点一下提示文字的位置（在遮罩上，不会点到下面的按钮）。"""
+        if self.find(screen, "relogin") or self.find(screen, "reconnect"):
+            return False   # 掉线框盖在上面时先交给 ensure_home 重新登录 / 重连，回来再关这个弹窗
+        if words is None:
+            import ocr
+            words = ocr.read_words(screen)
+        for text, cx, cy, score in words:
+            if score > 0.6 and any(k in text for k in self.TAP_CLOSE_WORDS):
+                log(f"  弹出了「{text}」的界面，点一下关掉")
+                self.save_shot("popup", screen, keep=20)
+                self.click(Hit("text", score, int(cx) - 5, int(cy) - 5, 10, 10), wait=1.5, jitter=0)
+                return True
+        return False
+
+    def dismiss_tap_popups(self, tries=3):
+        """把「点击空白处关闭」类的弹窗都点掉（升级后可能连着弹好几个），返回点了几次。"""
+        n = 0
+        for _ in range(tries):
+            if not self.tap_to_close(self.grab()):
+                break
+            n += 1
+        return n
+
     def click_text_button(self, screen):
         import ocr
         words = ocr.read_words(screen)
+        if self.tap_to_close(screen, words):
+            return True
         texts = " ".join(w[0] for w in words)
         danger = any(d in texts for d in self.DANGER_WORDS)
         for key in self.RECOVER_WORDS:
@@ -557,6 +646,27 @@ class FarmBot:
                 saved = True
                 self.click(hit, wait=self.load_delay * 3)
                 continue
+            # 牧场可能也有「好友」按钮，先处理牧场，再用农场模板和通用弹窗恢复。
+            ranch_panel = self.ranch_control(screen, "ranch_grass_menu")
+            ranch_exit = self.ranch_control(screen, "ranch_exit")
+            ranch_shop = self.ranch_control(screen, "ranch_cubs") or self.ranch_control(screen, "ranch_order")
+            if ranch_panel or ranch_exit or ranch_shop or self.ranch_pending:
+                # 牧场里升级会弹「等级提升 · 解锁新内容」，没有按钮，要先点一下关掉，不然每轮都判定回不去。
+                # 这个弹窗顶部有亮光，画面不一定算「变暗」，所以不看明暗，直接找「点击空白处关闭」
+                if self.tap_to_close(screen):
+                    saved = True
+                    continue
+                if ranch_exit and not self.is_dimmed(screen) and self.find(screen, "go_home"):
+                    self.click_role("go_home", wait=self.load_delay)
+                    continue
+                if self.leave_ranch(screen):
+                    self.ranch_pending = False
+                    self.lost_rounds = 0
+                    return True
+                self.save_shot("ranch_unknown", keep=20)
+                self.lost_rounds += 1
+                log("  无法确认已从牧场回到农场，本轮跳过。截图在 debug/ranch_unknown_*.png")
+                return False
             # 画面变暗 = 多半有弹窗；能找到按钮就点掉（找不到再按正常画面处理，防止游戏夜景之类误判）
             if self.is_dimmed(screen):
                 if not saved:
@@ -950,13 +1060,489 @@ class FarmBot:
         self.click_role("panel_close", wait=0.5)
         self.ensure_home()
 
+    # ---------- 自家牧场 ----------
+    def ranch_control(self, screen, role):
+        if self.matcher.has(role):
+            return self.find(screen, role)
+
+    def ranch_navigation(self, screen, role):
+        hit = self.ranch_control(screen, role)
+        if (hit and not self.is_dimmed(screen) and self.find(screen, "friends")
+                and not self.find(screen, "go_home")):
+            return hit
+
+    def wait_ranch_navigation(self, role):
+        deadline = time.monotonic() + self.load_delay + 5
+        while True:
+            screen = self.grab()
+            if self.ranch_navigation(screen, role):
+                return screen
+            if time.monotonic() >= deadline:
+                return None
+            self.sleep(0.2)
+
+    def leave_ranch(self, screen):
+        """处理牧场面板，等自家农场出现。商店收起动画可能吞掉第一次点击。"""
+        deadline = time.monotonic() + self.load_delay + 5
+        retry_at = 0.0
+        attempts = 0
+        while True:
+            self.check_stop()
+            if self.ranch_navigation(screen, "ranch_enter"):
+                return True
+            now = time.monotonic()
+            if now >= deadline:
+                return False
+            if now >= retry_at:
+                if self.close_ranch_grass(screen) or self.close_ranch_shop_panel(screen):
+                    retry_at = time.monotonic() + 0.6
+                elif attempts < 3 and (hit := self.ranch_navigation(screen, "ranch_exit")):
+                    if attempts:
+                        log("  仍在牧场，重试「返回农场」")
+                    self.click(hit, wait=0.1, jitter=0)
+                    attempts += 1
+                    retry_at = time.monotonic() + 1.5
+                elif self.tap_to_close(screen):   # 升级之类「点击空白处关闭」的弹窗
+                    retry_at = time.monotonic() + 0.6
+                else:
+                    retry_at = time.monotonic() + 1.5   # 认字要 1 秒左右，别每 0.2 秒认一次
+            self.sleep(0.2)
+            screen = self.grab()
+
+    def close_ranch_grass(self, screen):
+        if not self.ranch_control(screen, "ranch_grass_menu"):
+            return False
+        hit = self.ranch_control(screen, "ranch_grass_close")
+        if not hit:
+            return False
+        self.click(hit, jitter=0)
+        return True
+
+    @staticmethod
+    def ranch_words(screen, region):
+        import ocr
+
+        crop = FarmBot.crop_frac(screen, region)
+        enlarged = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        return [text.replace(" ", "") for text, _, _, score in ocr.read_words(enlarged) if score >= 0.85]
+
+    def ranch_grass_amount(self, screen, region, pattern):
+        for text in self.ranch_words(screen, region):
+            amount = re.fullmatch(pattern, text)
+            if amount:
+                return tuple(int(value) for value in amount.groups())
+        return None
+
+    def feed_ranch(self, screen):
+        hit = self.ranch_control(screen, "ranch_feed")
+        if not hit:
+            log("  未识别到牧草机入口，本轮跳过补草")
+            return
+        self.click(hit, wait=0.2, jitter=0)
+        if not self.wait_for("ranch_grass_menu", timeout=self.load_delay + 1):
+            log("  未打开「添加牧草」面板，本轮跳过补草")
+            return
+
+        panel = self.grab()
+        if not self.ranch_control(panel, "ranch_grass_menu"):
+            return
+        remaining = self.ranch_grass_amount(panel, RANCH_GRASS_REMAINING, r"牧草剩余(\d+)/(\d+)")
+        if remaining and 0 <= remaining[0] <= remaining[1] and remaining[1] > 0:
+            stocked, capacity = remaining
+            log(f"  牧草机剩余 {stocked}/{capacity}")
+            if stocked * 2 <= capacity:
+                self.add_ranch_grass(panel, capacity - stocked)
+        else:
+            log("  牧草余量无法确认，本轮跳过补草")
+        self.close_ranch_grass(self.grab())
+
+    def add_ranch_grass(self, panel, space):
+        selected = self.ranch_grass_amount(panel, RANCH_GRASS_SELECTED, r"(\d+)/(\d+)")
+        if not selected or not 0 < selected[0] <= min(selected[1], space):
+            log("  没有可添加的库存牧草，或数量无法确认")
+            return
+        current = self.grab()
+        # OCR 期间面板可能被关掉，也可能选了别的添加量。
+        if not np.array_equal(self.crop_frac(panel, RANCH_GRASS_SELECTED),
+                              self.crop_frac(current, RANCH_GRASS_SELECTED)):
+            log("  添加牧草面板有变化，本轮跳过补草")
+            return
+        hit = self.ranch_control(current, "ranch_grass_add")
+        if hit and self.ranch_control(current, "ranch_grass_menu"):
+            self.click(hit, jitter=0)
+            log(f"  已点击添加 {selected[0]} 份库存牧草")
+            self.wait_gone("ranch_grass_menu", timeout=1.5)
+
+    def harvest_ranch(self, screen):
+        if not self.ranch_navigation(screen, "ranch_exit"):
+            return False
+        produce = self.ranch_control(screen, "ranch_produce")
+        hit = self.ranch_control(screen, "ranch_harvest")
+        if produce and not hit:
+            self.click(produce, jitter=0)
+            log("  已点击牧场「一键生产」")
+            self.wait_for("ranch_harvest", timeout=self.load_delay + 2)
+            screen = self.grab()
+            if not self.ranch_navigation(screen, "ranch_exit"):
+                return False
+            hit = self.ranch_control(screen, "ranch_harvest")
+        if hit:
+            self.click(hit, jitter=0)
+            if self.wait_gone("ranch_harvest", timeout=self.load_delay + 2):
+                log("  已执行牧场「一键收获」")
+                return True
+            log("  「一键收获」仍显示，未确认收获完成")
+            return False
+        log("  当前没有识别到可收获的产物")
+        return False
+
+    def close_ranch_shop_panel(self, screen):
+        for marker, close in (("ranch_order", "ranch_order_close"), ("ranch_cubs", "ranch_shop_close")):
+            if self.ranch_control(screen, marker):
+                hit = self.ranch_control(screen, close)
+                if hit:
+                    self.click(hit, jitter=0)
+                    return True
+                return False
+        return False
+
+    def ranch_order_capacity(self, screen, name):
+        words = self.ranch_words(screen, RANCH_ORDER_INFO)
+        if name not in words:
+            return None
+        match = re.fullmatch(r"当前窝容量[:：](\d+)[/／](\d+)", "".join(word for word in words if word != name))
+        if match:
+            return tuple(int(n) for n in match.groups())
+        return None
+
+    @staticmethod
+    def ranch_cost_matches(displayed, expected):
+        amount = Decimal(displayed.replace(",", "").removesuffix("万"))
+        if not displayed.endswith("万"):
+            return amount == expected
+        # 游戏将较大的总价缩写为「1.6万」；按它保留的小数位核对。
+        quantum = Decimal(1).scaleb(amount.as_tuple().exponent)
+        expected_wan = Decimal(expected) / 10000
+        return amount in (expected_wan.quantize(quantum, rounding=ROUND_DOWN),
+                          expected_wan.quantize(quantum, rounding=ROUND_HALF_UP))
+
+    def buy_ranch_cubs(self, name, screen, unit_price=None):
+        if not self.ranch_control(screen, "ranch_order"):
+            return
+        capacity = self.ranch_order_capacity(screen, name)
+        if not capacity:
+            log(f"  无法核对{name}和窝容量，本轮跳过购买")
+            return
+        occupied, slots = capacity
+        if not 0 <= occupied < slots:
+            log(f"  自家窝当前容量 {occupied}/{slots}，本轮跳过购买")
+            return
+        current = self.grab()
+        if not self.ranch_control(current, "ranch_order"):
+            return
+        label = self.ranch_control(current, "ranch_autoplace")
+        if label and not self.ranch_control(current, "ranch_autoplace_checked"):
+            # 复选框离文字左边约 22 像素；用文字定位来兼容面板宽度变化。
+            self.click(Hit("ranch_autoplace", label.score, label.x - 28, label.y + 1, 12, 12), jitter=0)
+            current = self.grab()
+        order = current
+        # 游戏会预选购买数量，仅用面板读数核对总价。
+        total_words = self.ranch_words(order, RANCH_ORDER_TOTAL)
+        quantity = next((int(match[1]) for word in total_words
+                         if (match := re.fullmatch(r"购买数量[:：]([1-9][0-9]*)", word))), None)
+        cost = next((word for word in total_words if re.fullmatch(r"[1-9][0-9,]*(?:\.[0-9]+)?万?", word)), None)
+        if unit_price is not None and quantity and cost and not self.ranch_cost_matches(cost, unit_price * quantity):
+            log("  下单总价和标价不符，本轮跳过购买")
+            return
+        confirmed_capacity = self.ranch_order_capacity(order, name)
+        current = self.grab()
+        confirm = self.ranch_control(current, "ranch_order_confirm")
+        if (not quantity or not cost or not confirm
+                or not self.ranch_control(current, "ranch_order")
+                or not self.ranch_control(current, "ranch_order_coin")
+                or not self.ranch_control(current, "ranch_autoplace")
+                or not self.ranch_control(current, "ranch_autoplace_checked")
+                or confirmed_capacity != capacity
+                or not np.array_equal(self.crop_frac(order, RANCH_ORDER_INFO), self.crop_frac(current, RANCH_ORDER_INFO))
+                or not np.array_equal(self.crop_frac(order, RANCH_ORDER_TOTAL), self.crop_frac(current, RANCH_ORDER_TOTAL))):
+            log("  无法确认购买数量、牧场金币、窝容量或自动放养，本轮跳过购买")
+            return
+        self.ranch_order_pending = True
+        self.click(confirm, jitter=0)
+        price = unit_price * quantity if unit_price is not None else cost
+        log(f"  已提交购买 {quantity} 只{name}幼崽，标价 {price} 牧场金币")
+        self.wait_gone("ranch_order", timeout=self.load_delay + 1)
+        return slots
+
+    def ranch_shop_items(self, screen):
+        """读取当前页完整、已解锁的幼崽卡片。"""
+        import ocr
+
+        height, width = screen.shape[:2]
+        cards = {}
+        for corner in self.find_all(screen, "ranch_card_open"):
+            col = round((corner.x - width * 0.06) / (width * 0.223))
+            if not 0 <= col < 4 or abs(corner.x - width * (0.06 + col * 0.223)) > 4:
+                continue
+            x, y = corner.x, corner.y
+            if y + 90 > int(height * RANCH_SHOP_LIST[3]):
+                continue
+            bgr = np.median(screen[y + 14:y + 65, x + 5:x + 10], axis=(0, 1))
+            if bgr[0] >= 180 and bgr[1] >= 210 and bgr[2] >= 230:
+                cards[col, y] = x
+
+        rows = {}
+        for (col, y), x in sorted(cards.items()):
+            anchor = next((row for row in rows if abs(row - y) <= 2), y)
+            rows.setdefault(anchor, {})[col] = (x, y)
+
+        items = []
+        for top, row in rows.items():
+            left = round(width * (28 / 452))
+            crop_top = max(top - 2, int(height * RANCH_SHOP_LIST[1]))
+            crop = screen[crop_top:top + 91, left:round(width * (425 / 452))]
+            enlarged = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            words = ocr.read_words(enlarged)
+            for x, y in row.values():
+                fields = [(text, cy / 3 + crop_top - y) for text, cx, cy, score in words
+                          if x <= cx / 3 + left < x + 94 and score >= 0.85]
+                item = self.ranch_card_details(fields)
+                if item is None:
+                    bands = np.vstack((screen[y + 3:y + 26, x + 3:x + 92],
+                                       screen[y + 70:y + 93, x + 3:x + 92]))
+                    scaled = cv2.resize(bands, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+                    fields = [(text, cy / 4 if cy < 92 else cy / 4 + 47)
+                              for text, _, cy, score in ocr.read_words(scaled) if score >= 0.85]
+                    item = self.ranch_card_details(fields)
+                if item is None:
+                    return None
+                if item:
+                    items.append((*item, screen[y + 2:y + 89, x + 2:x + 91].copy()))
+        return items
+
+    @staticmethod
+    def ranch_card_details(fields):
+        if any(text == "棚" and y > 65 for text, y in fields):
+            return ()
+        name = next((text for text, y in fields if y < 24 and re.fullmatch(r"[\u4e00-\u9fff]+", text)), None)
+        grade = next((int(text[:-1]) for text, y in fields if y < 24 and re.fullmatch(r"\d+品", text)), 0)
+        price = next((int(text) for text, y in fields if y > 65 and re.fullmatch(r"[1-9]\d*", text)), 0)
+        if name and grade and price and any(text == "窝" and y > 65 for text, y in fields):
+            return price, grade, name
+        return None
+
+    def find_ranch_shop_item(self, screen, card):
+        if not self.ranch_control(screen, "ranch_cubs") or self.ranch_control(screen, "ranch_order"):
+            return None
+        left, top, _, _ = RANCH_SHOP_LIST
+        crop = self.crop_frac(screen, RANCH_SHOP_LIST)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(crop, card, cv2.TM_CCOEFF_NORMED))
+        if score >= 0.96:
+            height, width = screen.shape[:2]
+            h, w = card.shape[:2]
+            return Hit("ranch_shop_item", score, x + int(left * width), y + int(top * height), w, h)
+        return None
+
+    def scroll_ranch_shop(self, screen, down):
+        self.check_stop()
+        start, end = (0.50, 0.89), (0.50, 0.40)
+        if not down:
+            start, end = end, start
+        drag(self.win, start, end)
+        self.sleep(1.0)
+        after = self.grab()
+        if not self.ranch_control(after, "ranch_cubs") or self.ranch_control(after, "ranch_order"):
+            return None, False
+        before_list = self.crop_frac(screen, RANCH_SHOP_LIST)
+        after_list = self.crop_frac(after, RANCH_SHOP_LIST)
+        if before_list.shape != after_list.shape:
+            return None, False
+        # 列表到边缘时仍会回弹几像素，先对齐再判断是否翻页。
+        margin = max(1, round(before_list.shape[0] * 0.025))
+        same = cv2.matchTemplate(after_list, before_list[margin:-margin], cv2.TM_CCOEFF_NORMED).max()
+        changed = same < 0.97
+        return after, changed
+
+    def highest_ranch_cub(self, screen):
+        for _ in range(8):
+            screen, changed = self.scroll_ranch_shop(screen, down=False)
+            if screen is None:
+                return None
+            if not changed:
+                break
+        else:
+            return None
+        best = None
+        for _ in range(8):
+            items = self.ranch_shop_items(screen)
+            if items is None:
+                log("  商店有已解锁幼崽的标价无法确认，本轮跳过购买")
+                return None
+            for item in items:
+                if best is None or item[:2] > best[:2]:
+                    best = item
+            screen, changed = self.scroll_ranch_shop(screen, down=True)
+            if screen is None:
+                return None
+            if not changed:
+                break
+        else:
+            log("  未能浏览完整幼崽列表，本轮跳过购买")
+            return None
+        if best is None:
+            return None
+        price, _, name, image = best
+        for _ in range(8):
+            if self.find_ranch_shop_item(screen, image):
+                return name, price, image
+            screen, changed = self.scroll_ranch_shop(screen, down=False)
+            if screen is None or not changed:
+                break
+        return None
+
+    def restock_ranch(self, screen, animal):
+        if self.ranch_order_pending:
+            log("  上次购买的放养结果未确认，已暂停自动补栏")
+            return
+        shop = self.ranch_control(screen, "ranch_shop")
+        if not shop and self.wait_for("ranch_shop", timeout=self.load_delay + 1):
+            screen = self.grab()
+            if self.ranch_navigation(screen, "ranch_exit"):
+                shop = self.ranch_control(screen, "ranch_shop")
+        if not shop:
+            log("  未识别到牧场商店，本轮跳过补栏")
+            return
+        self.click(shop, jitter=0)
+        try:
+            if not self.wait_for("ranch_cubs", timeout=self.load_delay + 1):
+                log("  未识别到牧场幼崽商店，本轮跳过补栏")
+                return
+            screen = self.grab()
+            cubs = self.ranch_control(screen, "ranch_cubs")
+            if not cubs:
+                return
+            self.click(cubs, jitter=0)
+            screen = self.grab()
+            unit_price = item_image = None
+            if animal == RANCH_DEFAULT_ANIMAL:
+                item = self.highest_ranch_cub(screen)
+                if item is None:
+                    log("  未能确认可购买的最高价窝类幼崽，本轮跳过购买")
+                    return
+                name, unit_price, item_image = item
+                log(f"  当前最高单价：{name}，{unit_price} 牧场金币/只")
+                screen = self.grab()
+                card = self.find_ranch_shop_item(screen, item_image)
+            else:
+                name = RANCH_ANIMALS[animal]
+                card = self.ranch_control(screen, f"ranch_card_{animal}")
+            if not card or not self.ranch_control(screen, "ranch_cubs"):
+                log(f"  商店未找到已解锁的{name}幼崽，本轮跳过补栏")
+                return
+            self.click(card, jitter=0)
+            if self.wait_for("ranch_order", timeout=self.load_delay + 1):
+                slots = self.buy_ranch_cubs(name, self.grab(), unit_price)
+                if slots:
+                    self.verify_ranch_stock(card.role, name, slots, item_image)
+        finally:
+            # 购买面板覆盖商店。两层都识别到各自的关闭按钮才点击。
+            for _ in range(2):
+                if not self.close_ranch_shop_panel(self.grab()):
+                    break
+
+    def verify_ranch_stock(self, role, name, slots, item_image):
+        screen = self.grab()
+        card = self.find_ranch_shop_item(screen, item_image) if item_image is not None else self.ranch_control(screen, role)
+        if card and self.ranch_control(screen, "ranch_cubs") and not self.ranch_control(screen, "ranch_order"):
+            self.click(card, jitter=0)
+            if self.wait_for("ranch_order", timeout=self.load_delay + 1):
+                screen = self.grab()
+        if self.ranch_control(screen, "ranch_order") and self.ranch_order_capacity(screen, name) == (slots, slots):
+            self.ranch_order_pending = False
+            log(f"  已确认放养，自家窝容量 {slots}/{slots}")
+            return
+        self.save_shot("ranch_unknown", screen, keep=20)
+        log("  未确认幼崽已放养，请检查牧场，再重新启动挂机")
+
+    def run_ranch_harvest(self):
+        """手动一键收获，可以直接从已打开的自家牧场执行。"""
+        if not self.matcher.has("ranch_harvest"):
+            log("牧场缺少「一键收获」模板")
+            return False
+        screen = self.grab()
+        if self.ranch_navigation(screen, "ranch_exit"):
+            return self.harvest_ranch(screen)
+        if self.ensure_home():
+            return self.work_ranch(True, False)
+        return False
+
+    def work_ranch(self, harvest, feed, animal=None):
+        required = ("ranch_enter", "ranch_exit")
+        missing = [role for role in required if not self.matcher.has(role)]
+        if missing:
+            log(f"牧场缺少切换模板：{', '.join(missing)}，本轮跳过牧场")
+            return False
+        if harvest and not self.matcher.has("ranch_harvest"):
+            log("牧场缺少「一键收获」模板，本轮跳过收取")
+            harvest = False
+        feed_roles = ("ranch_feed", "ranch_grass_menu", "ranch_grass_add", "ranch_grass_close")
+        if feed and not all(self.matcher.has(role) for role in feed_roles):
+            log("牧场缺少补草模板，本轮跳过补草")
+            feed = False
+        if animal:
+            shop_roles = ("ranch_shop", "ranch_cubs", "ranch_shop_close", "ranch_order", "ranch_order_close",
+                          "ranch_order_confirm", "ranch_order_coin", "ranch_autoplace",
+                          "ranch_autoplace_checked",
+                          "ranch_card_open" if animal == RANCH_DEFAULT_ANIMAL else f"ranch_card_{animal}")
+            if animal not in RANCH_ANIMAL_OPTIONS or not all(self.matcher.has(role) for role in shop_roles):
+                log("牧场补栏缺少可用的幼崽选项或商店模板，本轮跳过购买")
+                animal = None
+        if not (harvest or feed or animal):
+            return False
+
+        screen = self.grab()
+        entry = self.ranch_navigation(screen, "ranch_enter")
+        if not entry:
+            log("本轮未在自家农场认出可用的牧场入口")
+            return False
+        log("进入自家牧场")
+        self.ranch_pending = True
+        self.click(entry, wait=0.1, jitter=0)
+        screen = self.wait_ranch_navigation("ranch_exit")
+        harvested = False
+        if screen is None:
+            log("  未确认已进入自家牧场，跳过牧场操作")
+        else:
+            if harvest:
+                harvested = self.harvest_ranch(screen)
+                # 收获的经验可能让牧场升级，弹出「等级提升」挡住画面，后面补草、商店都会失败
+                self.dismiss_tap_popups()
+                screen = self.grab()
+            if feed and self.ranch_navigation(screen, "ranch_exit"):
+                self.feed_ranch(screen)
+                screen = self.grab()
+            if animal and self.ranch_navigation(screen, "ranch_exit"):
+                self.restock_ranch(screen, animal)
+
+        screen = self.grab()
+        if self.leave_ranch(screen):
+            self.ranch_pending = False
+            log("已从牧场返回自家农场")
+        else:
+            self.save_shot("ranch_unknown", keep=20)
+            self.lost_rounds += 1
+            log("  未确认已返回自家农场。截图在 debug/ranch_unknown_*.png")
+        return harvested
+
     # ---------- 一轮 ----------
-    def run_round(self):
+    def run_round(self, *, include_ranch=False):
         run = self.cfg["run"]
+        self.dismiss_tap_popups()   # 上一轮留下的升级 / 解锁弹窗
         if not self.ensure_home():
             return
         if run.getboolean("do_harvest", True):
             self.harvest_home()
+            self.dismiss_tap_popups()   # 收菜的经验可能让农场升级
         if run.getboolean("do_farm", True):
             self.farm_home()
         if run.getboolean("do_plant", True):
@@ -965,22 +1551,31 @@ class FarmBot:
         if steal or help_:
             self.maybe_visit_friends(steal, help_)
             self.ensure_home()
-        if run.getboolean("do_tasks", True):   # 放最后：采摘、去好友家互动这些任务这时已经做完了
+        if run.getboolean("do_tasks", True):   # 先完成采摘和好友互动，再领农场奖励
             self.claim_tasks()
+        ranch_harvest = include_ranch or run.getboolean("do_ranch_harvest", True)
+        ranch_feed = include_ranch or run.getboolean("do_ranch_feed", True)
+        restock = include_ranch or run.getboolean("do_ranch_restock", True)
+        if ranch_harvest or ranch_feed or restock:
+            animal = None
+            if restock:
+                animal = run.get("ranch_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
+            self.work_ranch(ranch_harvest, ranch_feed, animal)
 
     def loop(self, once=False, wake_event=None):
         """循环运行，直到 stop_event 被设置（Stopped 异常会抛给调用者）。
-        长期挂机：单轮出错只记日志，下一轮继续；wake_event 被设置时跳过等待立即开始下一轮。"""
+        手动单轮和 wake_event 触发的轮次包含自家牧场，定时轮次按牧场开关执行。"""
         run = self.cfg["run"]
         interval = run.getfloat("round_interval_min", 10)
         jitter = run.getfloat("interval_jitter_min", 3)
+        manual_round = once
         while True:
             self.next_round_at = None
             if in_quiet_hours(run.get("quiet_hours", "")):
                 log("休息时段，暂不操作")
             else:
                 try:
-                    self.run_round()
+                    self.run_round(include_ranch=manual_round)
                     self.rounds += 1
                 except (Stopped, pyautogui.FailSafeException):
                     raise
@@ -989,6 +1584,7 @@ class FarmBot:
                     log(f"本轮出错：{e}（下一轮再试）")
             if once:
                 return
+            manual_round = False
             wait = max(1.0, interval + random.uniform(-jitter, jitter))
             if self.lost_rounds:   # 回不到农场画面时，2 分钟后就再试
                 wait = 2.0
@@ -1000,6 +1596,7 @@ class FarmBot:
                     raise Stopped()
                 if wake_event is not None and wake_event.is_set():
                     wake_event.clear()
+                    manual_round = True
                     log("手动触发，立即开始下一轮")
                     break
 
@@ -1019,13 +1616,14 @@ class FarmBot:
             thr = self.matcher.thresholds.get(role, self.matcher.default_threshold)
             found = self.matcher.find_all(screen, role)
             hits += found
-            print(f"{role:<14}{best.score:>8.3f}{thr:>8.2f}  {len(found):>6}  {desc}")
+            score = f"{best.score:.3f}" if best else "--"
+            print(f"{role:<14}{score:>8}{thr:>8.2f}  {len(found):>6}  {desc}")
         imwrite(DEBUG_DIR / "test_result.png", annotate(screen, hits))
         print("\n标注结果已存 debug/test_result.png（红框 = 达到阈值的命中）")
 
 
 def main():
-    ap = argparse.ArgumentParser(description="QQ 经典农场自动收菜 / 偷菜")
+    ap = argparse.ArgumentParser(description="QQ 经典农场自动收菜、偷菜与管理自家牧场")
     ap.add_argument("--once", action="store_true", help="只运行一轮")
     ap.add_argument("--test", action="store_true", help="测试模板识别")
     ap.add_argument("--list-windows", action="store_true", help="列出窗口标题")
