@@ -94,9 +94,12 @@ RANCH_MATCH = {
 }
 RANCH_GRASS_REMAINING = (0.34, 0.365, 0.89, 0.400)
 RANCH_GRASS_SELECTED = (0.42, 0.532, 0.62, 0.569)
-RANCH_ANIMALS = {"chicken": "鸡", "duck": "鸭", "goose": "鹅", "rabbit": "兔子"}
+RANCH_ANIMALS = {"chicken": "鸡", "duck": "鸭", "goose": "鹅", "rabbit": "兔子"}   # 住「窝」的
+RANCH_SHED_ANIMALS = {"sheep": "羊"}                                                 # 住「棚」的
 RANCH_DEFAULT_ANIMAL = "highest"
 RANCH_ANIMAL_OPTIONS = {RANCH_DEFAULT_ANIMAL: "单价最高", **RANCH_ANIMALS}
+RANCH_SHED_OPTIONS = {RANCH_DEFAULT_ANIMAL: "单价最高", **RANCH_SHED_ANIMALS}
+RANCH_KIND_ANIMALS = {"窝": RANCH_ANIMALS, "棚": RANCH_SHED_ANIMALS}
 RANCH_SHOP_LIST = (0.05, 0.268, 0.95, 0.974)
 RANCH_ORDER_INFO = (140 / 452, 284 / 843, 288 / 452, 333 / 843)
 RANCH_ORDER_TOTAL = (0.28, 0.600, 0.75, 0.642)
@@ -117,6 +120,9 @@ for index, (animal, name) in enumerate(RANCH_ANIMALS.items()):
     x = (26 + index * 101) / 452
     ROLES[role] = f"牧场商店里已解锁的{name}幼崽卡片"
     RANCH_MATCH[role] = (0.93, (x, 0.27, x + 0.217, 0.39))
+# 棚类幼崽卡片：羊在商店第二行第三列
+ROLES["ranch_card_sheep"] = "牧场商店里已解锁的羊幼崽卡片（棚）"
+RANCH_MATCH["ranch_card_sheep"] = (0.93, (228 / 452, 0.385, 228 / 452 + 0.217, 0.51))
 
 
 _log_sink = print
@@ -193,7 +199,7 @@ class FarmBot:
         self.kicked_at = None    # 发现被挤下线的时间
         self.last_task_check = None
         self.ranch_pending = False  # 已尝试进入牧场，尚未确认回到自家农场
-        self.ranch_order_pending = False  # 尚未核实上一次购买是否已经放养
+        self.ranch_order_pending = {"窝": False, "棚": False}  # 尚未核实上一次购买是否已经放养（窝 / 棚分开记）
         self.tasks_done_day = load_state().get("tasks_done_day")   # 哪天领过每日任务奖励了
         run = cfg["run"]
         self.relogin = run.getboolean("relogin", True)
@@ -1206,11 +1212,12 @@ class FarmBot:
                 return False
         return False
 
-    def ranch_order_capacity(self, screen, name):
+    def ranch_order_capacity(self, screen, name, kind="窝"):
+        """购买面板里的「当前窝容量：5/5」或「当前棚容量：3/3」。"""
         words = self.ranch_words(screen, RANCH_ORDER_INFO)
         if name not in words:
             return None
-        match = re.fullmatch(r"当前窝容量[:：](\d+)[/／](\d+)", "".join(word for word in words if word != name))
+        match = re.fullmatch(rf"当前{kind}容量[:：](\d+)[/／](\d+)", "".join(word for word in words if word != name))
         if match:
             return tuple(int(n) for n in match.groups())
         return None
@@ -1226,16 +1233,16 @@ class FarmBot:
         return amount in (expected_wan.quantize(quantum, rounding=ROUND_DOWN),
                           expected_wan.quantize(quantum, rounding=ROUND_HALF_UP))
 
-    def buy_ranch_cubs(self, name, screen, unit_price=None):
+    def buy_ranch_cubs(self, name, screen, unit_price=None, kind="窝"):
         if not self.ranch_control(screen, "ranch_order"):
             return
-        capacity = self.ranch_order_capacity(screen, name)
+        capacity = self.ranch_order_capacity(screen, name, kind)
         if not capacity:
-            log(f"  无法核对{name}和窝容量，本轮跳过购买")
+            log(f"  无法核对{name}和{kind}容量，本轮跳过购买")
             return
         occupied, slots = capacity
         if not 0 <= occupied < slots:
-            log(f"  自家窝当前容量 {occupied}/{slots}，本轮跳过购买")
+            log(f"  自家{kind}当前容量 {occupied}/{slots}，本轮跳过购买")
             return
         current = self.grab()
         if not self.ranch_control(current, "ranch_order"):
@@ -1254,7 +1261,7 @@ class FarmBot:
         if unit_price is not None and quantity and cost and not self.ranch_cost_matches(cost, unit_price * quantity):
             log("  下单总价和标价不符，本轮跳过购买")
             return
-        confirmed_capacity = self.ranch_order_capacity(order, name)
+        confirmed_capacity = self.ranch_order_capacity(order, name, kind)
         current = self.grab()
         confirm = self.ranch_control(current, "ranch_order_confirm")
         if (not quantity or not cost or not confirm
@@ -1265,9 +1272,9 @@ class FarmBot:
                 or confirmed_capacity != capacity
                 or not np.array_equal(self.crop_frac(order, RANCH_ORDER_INFO), self.crop_frac(current, RANCH_ORDER_INFO))
                 or not np.array_equal(self.crop_frac(order, RANCH_ORDER_TOTAL), self.crop_frac(current, RANCH_ORDER_TOTAL))):
-            log("  无法确认购买数量、牧场金币、窝容量或自动放养，本轮跳过购买")
+            log(f"  无法确认购买数量、牧场金币、{kind}容量或自动放养，本轮跳过购买")
             return
-        self.ranch_order_pending = True
+        self.ranch_order_pending[kind] = True
         self.click(confirm, jitter=0)
         price = unit_price * quantity if unit_price is not None else cost
         log(f"  已提交购买 {quantity} 只{name}幼崽，标价 {price} 牧场金币")
@@ -1322,13 +1329,13 @@ class FarmBot:
 
     @staticmethod
     def ranch_card_details(fields):
-        if any(text == "棚" and y > 65 for text, y in fields):
-            return ()
+        """卡片：左上「3品」、右上名字、左下「窝 / 棚」、右下单价。返回 (单价, 品级, 名字, 窝或棚)。"""
         name = next((text for text, y in fields if y < 24 and re.fullmatch(r"[\u4e00-\u9fff]+", text)), None)
         grade = next((int(text[:-1]) for text, y in fields if y < 24 and re.fullmatch(r"\d+品", text)), 0)
         price = next((int(text) for text, y in fields if y > 65 and re.fullmatch(r"[1-9]\d*", text)), 0)
-        if name and grade and price and any(text == "窝" and y > 65 for text, y in fields):
-            return price, grade, name
+        kind = next((text for text, y in fields if y > 65 and text in ("窝", "棚")), None)
+        if name and grade and price and kind:
+            return price, grade, name, kind
         return None
 
     def find_ranch_shop_item(self, screen, card):
@@ -1363,7 +1370,8 @@ class FarmBot:
         changed = same < 0.97
         return after, changed
 
-    def highest_ranch_cub(self, screen):
+    def highest_ranch_cub(self, screen, kind="窝"):
+        """翻遍幼崽列表，找已解锁的「窝」或「棚」类幼崽里单价最高的。"""
         for _ in range(8):
             screen, changed = self.scroll_ranch_shop(screen, down=False)
             if screen is None:
@@ -1379,7 +1387,7 @@ class FarmBot:
                 log("  商店有已解锁幼崽的标价无法确认，本轮跳过购买")
                 return None
             for item in items:
-                if best is None or item[:2] > best[:2]:
+                if item[3] == kind and (best is None or item[:2] > best[:2]):
                     best = item
             screen, changed = self.scroll_ranch_shop(screen, down=True)
             if screen is None:
@@ -1391,7 +1399,7 @@ class FarmBot:
             return None
         if best is None:
             return None
-        price, _, name, image = best
+        price, _, name, _, image = best
         for _ in range(8):
             if self.find_ranch_shop_item(screen, image):
                 return name, price, image
@@ -1400,9 +1408,10 @@ class FarmBot:
                 break
         return None
 
-    def restock_ranch(self, screen, animal):
-        if self.ranch_order_pending:
-            log("  上次购买的放养结果未确认，已暂停自动补栏")
+    def restock_ranch(self, screen, animal, kind="窝"):
+        """「窝」或「棚」有空位时买幼崽：animal 是 highest（单价最高）或具体动物。"""
+        if self.ranch_order_pending[kind]:
+            log(f"  上次给{kind}买的幼崽放养结果未确认，已暂停{kind}的自动补栏")
             return
         shop = self.ranch_control(screen, "ranch_shop")
         if not shop and self.wait_for("ranch_shop", timeout=self.load_delay + 1):
@@ -1425,41 +1434,41 @@ class FarmBot:
             screen = self.grab()
             unit_price = item_image = None
             if animal == RANCH_DEFAULT_ANIMAL:
-                item = self.highest_ranch_cub(screen)
+                item = self.highest_ranch_cub(screen, kind)
                 if item is None:
-                    log("  未能确认可购买的最高价窝类幼崽，本轮跳过购买")
+                    log(f"  未能确认可购买的最高价{kind}类幼崽，本轮跳过购买")
                     return
                 name, unit_price, item_image = item
-                log(f"  当前最高单价：{name}，{unit_price} 牧场金币/只")
+                log(f"  {kind}类当前最高单价：{name}，{unit_price} 牧场金币/只")
                 screen = self.grab()
                 card = self.find_ranch_shop_item(screen, item_image)
             else:
-                name = RANCH_ANIMALS[animal]
+                name = RANCH_KIND_ANIMALS[kind][animal]
                 card = self.ranch_control(screen, f"ranch_card_{animal}")
             if not card or not self.ranch_control(screen, "ranch_cubs"):
                 log(f"  商店未找到已解锁的{name}幼崽，本轮跳过补栏")
                 return
             self.click(card, jitter=0)
             if self.wait_for("ranch_order", timeout=self.load_delay + 1):
-                slots = self.buy_ranch_cubs(name, self.grab(), unit_price)
+                slots = self.buy_ranch_cubs(name, self.grab(), unit_price, kind)
                 if slots:
-                    self.verify_ranch_stock(card.role, name, slots, item_image)
+                    self.verify_ranch_stock(card.role, name, slots, item_image, kind)
         finally:
             # 购买面板覆盖商店。两层都识别到各自的关闭按钮才点击。
             for _ in range(2):
                 if not self.close_ranch_shop_panel(self.grab()):
                     break
 
-    def verify_ranch_stock(self, role, name, slots, item_image):
+    def verify_ranch_stock(self, role, name, slots, item_image, kind="窝"):
         screen = self.grab()
         card = self.find_ranch_shop_item(screen, item_image) if item_image is not None else self.ranch_control(screen, role)
         if card and self.ranch_control(screen, "ranch_cubs") and not self.ranch_control(screen, "ranch_order"):
             self.click(card, jitter=0)
             if self.wait_for("ranch_order", timeout=self.load_delay + 1):
                 screen = self.grab()
-        if self.ranch_control(screen, "ranch_order") and self.ranch_order_capacity(screen, name) == (slots, slots):
-            self.ranch_order_pending = False
-            log(f"  已确认放养，自家窝容量 {slots}/{slots}")
+        if self.ranch_control(screen, "ranch_order") and self.ranch_order_capacity(screen, name, kind) == (slots, slots):
+            self.ranch_order_pending[kind] = False
+            log(f"  已确认放养，自家{kind}容量 {slots}/{slots}")
             return
         self.save_shot("ranch_unknown", screen, keep=20)
         log("  未确认幼崽已放养，请检查牧场，再重新启动挂机")
@@ -1476,7 +1485,7 @@ class FarmBot:
             return self.work_ranch(True, False)
         return False
 
-    def work_ranch(self, harvest, feed, animal=None):
+    def work_ranch(self, harvest, feed, animal=None, shed_animal=None):
         required = ("ranch_enter", "ranch_exit")
         missing = [role for role in required if not self.matcher.has(role)]
         if missing:
@@ -1489,15 +1498,20 @@ class FarmBot:
         if feed and not all(self.matcher.has(role) for role in feed_roles):
             log("牧场缺少补草模板，本轮跳过补草")
             feed = False
-        if animal:
-            shop_roles = ("ranch_shop", "ranch_cubs", "ranch_shop_close", "ranch_order", "ranch_order_close",
-                          "ranch_order_confirm", "ranch_order_coin", "ranch_autoplace",
-                          "ranch_autoplace_checked",
-                          "ranch_card_open" if animal == RANCH_DEFAULT_ANIMAL else f"ranch_card_{animal}")
-            if animal not in RANCH_ANIMAL_OPTIONS or not all(self.matcher.has(role) for role in shop_roles):
-                log("牧场补栏缺少可用的幼崽选项或商店模板，本轮跳过购买")
-                animal = None
-        if not (harvest or feed or animal):
+        shop_roles = ("ranch_shop", "ranch_cubs", "ranch_shop_close", "ranch_order", "ranch_order_close",
+                      "ranch_order_confirm", "ranch_order_coin", "ranch_autoplace", "ranch_autoplace_checked")
+        for kind, options in (("窝", RANCH_ANIMAL_OPTIONS), ("棚", RANCH_SHED_OPTIONS)):
+            pick = animal if kind == "窝" else shed_animal
+            if not pick:
+                continue
+            card_role = "ranch_card_open" if pick == RANCH_DEFAULT_ANIMAL else f"ranch_card_{pick}"
+            if pick not in options or not all(self.matcher.has(role) for role in (*shop_roles, card_role)):
+                log(f"牧场{kind}补栏缺少可用的幼崽选项或商店模板，本轮跳过购买")
+                if kind == "窝":
+                    animal = None
+                else:
+                    shed_animal = None
+        if not (harvest or feed or animal or shed_animal):
             return False
 
         screen = self.grab()
@@ -1522,7 +1536,10 @@ class FarmBot:
                 self.feed_ranch(screen)
                 screen = self.grab()
             if animal and self.ranch_navigation(screen, "ranch_exit"):
-                self.restock_ranch(screen, animal)
+                self.restock_ranch(screen, animal, "窝")
+                screen = self.grab()
+            if shed_animal and self.ranch_navigation(screen, "ranch_exit"):
+                self.restock_ranch(screen, shed_animal, "棚")
 
         screen = self.grab()
         if self.leave_ranch(screen):
@@ -1556,11 +1573,14 @@ class FarmBot:
         ranch_harvest = include_ranch or run.getboolean("do_ranch_harvest", True)
         ranch_feed = include_ranch or run.getboolean("do_ranch_feed", True)
         restock = include_ranch or run.getboolean("do_ranch_restock", True)
-        if ranch_harvest or ranch_feed or restock:
-            animal = None
+        restock_shed = include_ranch or run.getboolean("do_ranch_shed_restock", True)
+        if ranch_harvest or ranch_feed or restock or restock_shed:
+            animal = shed_animal = None
             if restock:
                 animal = run.get("ranch_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
-            self.work_ranch(ranch_harvest, ranch_feed, animal)
+            if restock_shed:
+                shed_animal = run.get("ranch_shed_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
+            self.work_ranch(ranch_harvest, ranch_feed, animal, shed_animal)
 
     def loop(self, once=False, wake_event=None):
         """循环运行，直到 stop_event 被设置（Stopped 异常会抛给调用者）。

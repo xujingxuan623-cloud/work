@@ -19,7 +19,7 @@ import win32gui
 from PIL import Image
 
 import farm_bot
-from farm_bot import RANCH_ANIMAL_OPTIONS, RANCH_DEFAULT_ANIMAL, FarmBot, Stopped, load_config
+from farm_bot import RANCH_ANIMAL_OPTIONS, RANCH_DEFAULT_ANIMAL, RANCH_SHED_OPTIONS, FarmBot, Stopped, load_config
 from farmlib import BASE_DIR, GameWindow
 import pyautogui
 
@@ -245,6 +245,9 @@ class App:
         self.v_ranch_restock = tk.BooleanVar(value=run.getboolean("do_ranch_restock", True))
         animal = run.get("ranch_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
         self.v_ranch_animal = tk.StringVar(value=RANCH_ANIMAL_OPTIONS.get(animal, "请选择"))
+        self.v_ranch_shed_restock = tk.BooleanVar(value=run.getboolean("do_ranch_shed_restock", True))
+        shed = run.get("ranch_shed_animal", "").strip().lower() or RANCH_DEFAULT_ANIMAL
+        self.v_ranch_shed_animal = tk.StringVar(value=RANCH_SHED_OPTIONS.get(shed, "请选择"))
         self.v_help = tk.BooleanVar(value=run.getboolean("do_help", False))
         self.v_tasks = tk.BooleanVar(value=run.getboolean("do_tasks", True))
         self.v_relogin = tk.BooleanVar(value=run.getboolean("relogin", True))
@@ -448,12 +451,10 @@ class App:
         g = self.section(sc, "自家牧场")
         self.switch_row(g, "自动一键收获", self.v_ranch_harvest)
         self.switch_row(g, "自动补充牧草", self.v_ranch_feed)
-        self.switch_row(g, "有空位时自动买幼崽", self.v_ranch_restock)
-        row = self.row(g, "购买哪种幼崽")
-        ctk.CTkOptionMenu(row, values=list(RANCH_ANIMAL_OPTIONS.values()), variable=self.v_ranch_animal,
-                          width=88, height=28, font=font(12), dropdown_font=font(12),
-                          fg_color=C["fill"], button_color=C["fill"], button_hover_color=C["fill_hover"],
-                          text_color=C["text"]).pack(side="right")
+        self.switch_row(g, "窝有空位时自动买幼崽", self.v_ranch_restock)
+        self.option_row(g, "窝买哪种幼崽", RANCH_ANIMAL_OPTIONS, self.v_ranch_animal)
+        self.switch_row(g, "棚有空位时自动买幼崽", self.v_ranch_shed_restock)
+        self.option_row(g, "棚买哪种幼崽", RANCH_SHED_OPTIONS, self.v_ranch_shed_animal)
         self.footer(sc, "挂机默认检查全部牧场项目，可在这里单独关闭。「立即跑一轮」会检查全部项目。")
 
         g = self.section(sc, "好友")
@@ -518,6 +519,14 @@ class App:
     def switch_row(self, card, title, var):
         row = self.row(card, title)
         IOSSwitch(row, var).pack(side="right")
+        return row
+
+    def option_row(self, card, title, options, var):
+        row = self.row(card, title)
+        ctk.CTkOptionMenu(row, values=list(options.values()), variable=var,
+                          width=88, height=28, font=font(12), dropdown_font=font(12),
+                          fg_color=C["fill"], button_color=C["fill"], button_hover_color=C["fill_hover"],
+                          text_color=C["text"]).pack(side="right")
         return row
 
     def entry(self, row, var, width=52):
@@ -613,8 +622,9 @@ class App:
             self.tabs.set(TAB_SET)
             return None
         animal = next((key for key, label in RANCH_ANIMAL_OPTIONS.items() if label == self.v_ranch_animal.get()), "")
-        if self.v_ranch_restock.get() and not animal:
-            messagebox.showerror("设置有误", "请选择要购买的牧场幼崽")
+        shed = next((key for key, label in RANCH_SHED_OPTIONS.items() if label == self.v_ranch_shed_animal.get()), "")
+        if (self.v_ranch_restock.get() and not animal) or (self.v_ranch_shed_restock.get() and not shed):
+            messagebox.showerror("设置有误", "请选择窝 / 棚要购买的牧场幼崽")
             self.tabs.set(TAB_SET)
             return None
         values = {
@@ -626,6 +636,8 @@ class App:
             "do_ranch_feed": str(self.v_ranch_feed.get()).lower(),
             "do_ranch_restock": str(self.v_ranch_restock.get()).lower(),
             "ranch_animal": animal,
+            "do_ranch_shed_restock": str(self.v_ranch_shed_restock.get()).lower(),
+            "ranch_shed_animal": shed,
             "do_help": str(self.v_help.get()).lower(),
             "do_tasks": str(self.v_tasks.get()).lower(),
             "relogin": str(self.v_relogin.get()).lower(),
